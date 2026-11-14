@@ -45,6 +45,8 @@ export interface SpikeTextClip {
   readonly position: { readonly x: number; readonly y: number }
   /** Cap height as a fraction of canvas height. */
   readonly fontSize: number
+  /** `#RRGGBB` override. Absent means white, or the emphasis tint on a loud word. */
+  readonly color?: string
   /** Which edge `position.x` names. Absent means centred, which is what every
    * caption the spike drew used. */
   readonly anchor?: 'center' | 'left' | 'right'
@@ -113,10 +115,7 @@ export interface FrameLayers {
  * most half the shorter clip) is what keeps that number at two rather than
  * three, so the two-texture shader is enough.
  */
-export function resolveFrame(
-  clips: readonly SpikeMediaClip[],
-  timeMs: number,
-): FrameLayers {
+export function resolveFrame(clips: readonly SpikeMediaClip[], timeMs: number): FrameLayers {
   const active = clips.filter((c) => isActive(c, timeMs)).sort((a, b) => a.startMs - b.startMs)
 
   const base = active[0] ?? null

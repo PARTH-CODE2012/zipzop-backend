@@ -75,6 +75,19 @@ describe('TextOverlay', () => {
     )
   })
 
+  it('draws a chosen colour, over the emphasis tint, and redraws when it changes', () => {
+    const fills: string[] = []
+    const { overlay, ctx } = stub()
+    Object.defineProperty(ctx, 'fillStyle', {
+      set: (value: string) => fills.push(value),
+      get: () => '',
+    })
+    overlay.render([title()], 1_000)
+    // The user's colour is for every word, the loud ones included.
+    expect(overlay.render([title({ color: '#ff0000', emphasis: 0.9 })], 1_000)).toBe(true)
+    expect(fills).toEqual(['#ffffff', '#ff0000'])
+  })
+
   it('clears when the clip goes out of range', () => {
     const { overlay } = stub()
     overlay.render([title()], 1_000)

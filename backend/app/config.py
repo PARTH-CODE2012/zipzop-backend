@@ -82,6 +82,21 @@ class Settings(BaseSettings):
     # minute of media. `small` is noticeably better on accented speech and about
     # twice as slow. Both are a config change, not a deploy.
     whisper_model: str = "base"
+    #: The model used whenever the speech is Hindi, requested or detected.
+    #:
+    #: **Not a tuning knob: `base` cannot do it.** Measured on 8 October 2026
+    #: with clear Hindi speech, `base` writes Urdu (Perso-Arabic) script — the
+    #: right sounds in the wrong alphabet — and a Devanagari prompt that forces
+    #: the script makes the words wrong instead. `small` wrote correct
+    #: Devanagari on every line. Hindi is the product's stated edge, so the
+    #: language that needs the larger model gets it and English and French keep
+    #: the fast one. Set it equal to `whisper_model` to use one model for all.
+    whisper_model_hindi: str = "small"
+    #: Where pre-downloaded models live, one folder per model name. Empty means
+    #: "ask the hub", which downloads on first use — right for a laptop, wrong
+    #: for a production worker that has no internet. The production image fills
+    #: this directory at build time and sets the variable (backend/Dockerfile).
+    whisper_models_dir: str = ""
     whisper_device: str = "cpu"
     #: int8 on CPU is about twice the speed of float32, for a difference in
     #: word error rate that is lost in the noise at this size.

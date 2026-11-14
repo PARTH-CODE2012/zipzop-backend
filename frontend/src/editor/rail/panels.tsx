@@ -27,6 +27,7 @@ import { needsSelection, type Mode, type ModeId } from '@/editor/rail/modes'
 import { TemplatesPanel } from '@/editor/templates/TemplatesPanel'
 import { selectSelectedAnyClip, useEditor } from '@/editor/state/store'
 import type { AnyClip, MediaClip } from '@/editor/state/timeline-document'
+import { describeFailure, isRetryable } from '@/editor/tools/failures'
 import { estimateKey, isRunning, useTools, type ToolName } from '@/editor/tools/jobs-store'
 import { MediaBin } from '@/media/MediaBin'
 
@@ -407,6 +408,17 @@ function ToolRow({
     ),
   )
 
+  // The most recent run of this tool on this clip, if it ended badly. Runs are
+  // keyed by job id and inserted in order, so the last match is the latest; a
+  // new press adds a newer run and the notice goes away by itself.
+  const lastRun = useTools((state) =>
+    Object.values(state.runs)
+      .filter((each) => each.clipId === clipId && each.tool === tool)
+      .at(-1),
+  )
+  const failedRun =
+    lastRun && (lastRun.status === 'failed' || lastRun.status === 'cancelled') ? lastRun : null
+
   const [language, setLanguage] = useState('auto')
   const [strength, setStrength] = useState<'light' | 'medium' | 'aggressive'>('medium')
 
@@ -462,6 +474,31 @@ function ToolRow({
         <p role="alert" style={{ color: 'var(--color-danger, #f87171)' }}>
           {lastError}
         </p>
+      )}
+
+      {/* **A failure is said, and it says the credits came back.** Until now a
+          failed run left only a vanished progress bar. */}
+      {failedRun && !running && (
+        <div
+          role="alert"
+          className="flex flex-col gap-1.5"
+          style={{ color: 'var(--color-danger, #f87171)' }}
+          data-testid={`failed-${tool}`}
+        >
+          <p>{describeFailure(failedRun)}</p>
+          {isRetryable(failedRun) && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => void run(tool, clipId, { language, strength })}
+              className="self-start px-2 py-1 underline disabled:opacity-50"
+              style={{ color: 'var(--color-accent)' }}
+              data-testid={`retry-${tool}`}
+            >
+              Try again
+            </button>
+          )}
+        </div>
       )}
     </div>
   )

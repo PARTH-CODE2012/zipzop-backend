@@ -133,6 +133,7 @@ function toPlaybackText(clip: TextClip): SpikeTextClip {
     // where the editor said it would.
     position: { x: clip.position?.x ?? 0.5, y: clip.position?.y ?? 0.82 },
     fontSize: clip.style?.fontSize ?? DEFAULT_TEXT_SIZE,
+    ...(clip.style?.color ? { color: clip.style.color } : {}),
     anchor: clip.position?.anchor ?? 'center',
   }
 }

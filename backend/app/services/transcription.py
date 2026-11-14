@@ -12,10 +12,11 @@ accuracy at this model size is honestly the same order as a cheap third-party
 API. If latency turns out to matter more than cost once this is measured, the
 replacement goes inside `_transcribe_with_whisper` and nothing else moves.
 
-⚠️ **The model is downloaded on first use** (~150 MB for `base`) and cached in
+⚠️ **Outside the production image, a model is downloaded on first use** (~150 MB
+for `base`, ~460 MB for `small`, which Hindi uses) and cached in
 `~/.cache/huggingface`. A worker's first captions job therefore takes far longer
-than the estimate. Warm the cache when deploying rather than letting the first
-customer pay for it.
+than the estimate. The production image carries both models, so nothing is
+downloaded there (`backend/Dockerfile`, `WHISPER_MODELS_DIR`).
 """
 
 import math
@@ -31,10 +32,18 @@ from app.services.ffmpeg_filters import user_media_input_args
 
 log = get_logger(__name__)
 
-#: Loaded once per worker process. Loading takes seconds and the object is
-#: reusable and thread-safe for sequential calls, so a per-job load would add
-#: that to every single job for nothing.
-_model: Any = None
+#: Loaded once per worker process, by name. Loading takes seconds and the object
+#: is reusable and thread-safe for sequential calls, so a per-job load would add
+#: that to every single job for nothing. Two entries at most — the default model
+#: and the Hindi one — and only once somebody has actually asked for each.
+_models: dict[str, Any] = {}
+
+#: What the engine may report for speech we treat as Hindi. Hindi and Urdu are
+#: one spoken language, and a small model told to *detect* will often say `ur`
+#: for clear Hindi. We support English, French and Hindi (`languages.py`), so an
+#: `ur` here is a Hindi speaker the detector was unsure about, not an Urdu
+#: feature we have decided to ship.
+HINDI_LANGUAGES: Final = frozenset({"hi", "ur"})
 
 TRANSCRIBE_TIMEOUT_SECONDS: Final = 1800
 
@@ -95,35 +104,50 @@ def transcribe(
     return _with_emphasis(source, words)
 
 
-def _transcribe_with_whisper(
-    source: Path, *, language: str, duration_ms: int, on_progress: Any
-) -> Transcript:
-    """⚠️ The provider. Replacing the engine means replacing this function."""
-    global _model
+def _model_location(name: str) -> str:
+    """A folder baked into the image if there is one, else the model's name.
 
-    try:
-        # No type stubs and no py.typed marker; the boundary this module exists
-        # to be is exactly where an untyped import belongs.
-        from faster_whisper import WhisperModel  # type: ignore[import-untyped]
-    except ImportError as exc:  # pragma: no cover - deployment problem
-        raise TranscriptionFailedError(
-            "This server has no transcription engine installed."
-        ) from exc
+    A name makes the engine ask the hub, which needs internet and — offline —
+    cannot resolve a pinned download at all. A folder it just opens.
+    """
+    if settings.whisper_models_dir:
+        folder = Path(settings.whisper_models_dir) / name
+        if (folder / "model.bin").is_file():
+            return str(folder)
+        log.warning("whisper_model_not_baked", model=name, directory=settings.whisper_models_dir)
+    return name
 
-    if _model is None:
-        log.info("whisper_loading", model=settings.whisper_model)
-        _model = WhisperModel(
-            settings.whisper_model,
+
+def _load_model(name: str) -> Any:
+    """The engine's model of that name, loaded once per process."""
+    model = _models.get(name)
+    if model is None:
+        try:
+            # No type stubs and no py.typed marker; the boundary this module
+            # exists to be is exactly where an untyped import belongs.
+            from faster_whisper import WhisperModel  # type: ignore[import-untyped]
+        except ImportError as exc:  # pragma: no cover - deployment problem
+            raise TranscriptionFailedError(
+                "This server has no transcription engine installed."
+            ) from exc
+
+        log.info("whisper_loading", model=name)
+        model = WhisperModel(
+            _model_location(name),
             device=settings.whisper_device,
             # int8 on CPU: roughly twice the speed of float32 for a difference
             # in word error rate that is lost in the noise at this model size.
             compute_type=settings.whisper_compute_type,
         )
+        _models[name] = model
+    return model
 
+
+def _start(model: Any, source: Path, language: str | None) -> tuple[Any, Any]:
     try:
-        segments, info = _model.transcribe(
+        return model.transcribe(  # type: ignore[no-any-return]
             str(source),
-            language=None if language == "auto" else language,
+            language=language,
             word_timestamps=True,
             # Whisper hallucinates confident text over silence. The VAD filter
             # is what stops a caption track full of "Thank you." over a pause.
@@ -131,6 +155,37 @@ def _transcribe_with_whisper(
         )
     except Exception as exc:
         raise TranscriptionFailedError("We could not read the audio in that file.") from exc
+
+
+def _transcribe_with_whisper(
+    source: Path, *, language: str, duration_ms: int, on_progress: Any
+) -> Transcript:
+    """⚠️ The provider. Replacing the engine means replacing this function.
+
+    **Which model runs depends on the language, and the language is sometimes
+    only known after a first look.** Asked for Hindi, it is the Hindi model from
+    the start. Asked to *detect*, the default model listens first — detection
+    happens before a single segment is produced, so looking costs a few seconds
+    and no transcription — and if it hears Hindi the work restarts on the Hindi
+    model, because the default would answer in the wrong script (see
+    `Settings.whisper_model_hindi`). English and French never pay for the larger
+    model.
+    """
+    hindi_model = settings.whisper_model_hindi
+    if language in HINDI_LANGUAGES:
+        segments, info = _start(_load_model(hindi_model), source, "hi")
+    else:
+        segments, info = _start(
+            _load_model(settings.whisper_model), source, None if language == "auto" else language
+        )
+        heard = str(getattr(info, "language", "") or "")
+        if (
+            language == "auto"
+            and heard in HINDI_LANGUAGES
+            and hindi_model != settings.whisper_model
+        ):
+            log.info("whisper_restarting_for_hindi", detected=heard)
+            segments, info = _start(_load_model(hindi_model), source, "hi")
 
     total_ms = duration_ms or int(getattr(info, "duration", 0) * 1000) or 1
     words: list[Word] = []
@@ -155,8 +210,10 @@ def _transcribe_with_whisper(
         if on_progress is not None:
             on_progress(min(1.0, (segment.end * 1000) / total_ms))
 
+    reported = str(getattr(info, "language", None) or language)
     return Transcript(
-        language=str(getattr(info, "language", None) or language),
+        # `ur` from the detector is Hindi speech by our own list of languages.
+        language="hi" if reported in HINDI_LANGUAGES else reported,
         duration_ms=total_ms,
         words=words,
     )

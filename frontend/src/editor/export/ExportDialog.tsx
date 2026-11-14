@@ -32,11 +32,15 @@ import Link from 'next/link'
 import {
   createJob,
   estimateJob,
+  getExportDownload,
   type EstimateResponse,
   type JobResponse,
 } from '@/lib/api/endpoints'
 import { paywallFor } from '@/billing/paywall'
 import { useEditor } from '@/editor/state/store'
+import { describeFailure, isRetryable } from '@/editor/tools/failures'
+import { pollJob } from '@/editor/tools/job-watch'
+import { isRunning, useTools, type ToolRun } from '@/editor/tools/jobs-store'
 
 export const RESOLUTIONS = [
   { value: '720p', label: '720p', height: 720 },
@@ -85,13 +89,43 @@ export function ExportDialog({ open, onClose, onStarted }: ExportDialogProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  // The export being followed. **The dialog stays open once it starts** and shows
+  // the job through to the file: until it did, an export finished somewhere the
+  // user was never told about, and there was no way to get the file out.
+  const [jobId, setJobId] = useState<string | null>(null)
+  const run = useTools((state) => (jobId ? state.runs[jobId] : undefined))
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  // The socket normally says when it is done. The poll is what makes it true
+  // when the socket is down — contract §8: the stream is an optimisation, never
+  // the source of truth. It runs even with the dialog closed (the component
+  // stays mounted), so reopening it shows the finished file.
+  useEffect(() => {
+    if (!jobId) return
+    const abort = new AbortController()
+    pollJob(jobId, {
+      signal: abort.signal,
+      onUpdate: (job) => useTools.getState().ingest(job),
+    }).catch(() => {
+      // Aborted on unmount, or the network is down: the socket and the next
+      // open both read the job again, so nothing is lost by stopping here.
+    })
+    return () => abort.abort()
+  }, [jobId])
+
   const request = useCallback(
     (version: number) => ({
       tool: 'export' as const,
       projectId,
       input: {
         timelineVersion: version,
-        preset: { resolution, aspectRatio: aspect, quality: 'high' as const, format: 'mp4' as const },
+        preset: {
+          resolution,
+          aspectRatio: aspect,
+          quality: 'high' as const,
+          format: 'mp4' as const,
+        },
       },
     }),
     [projectId, resolution, aspect],
@@ -132,8 +166,10 @@ export function ExportDialog({ open, onClose, onStarted }: ExportDialogProps) {
       // between the two is an ordinary thing that should not become a 409.
       const version = useEditor.getState().version
       const job = await createJob(request(version) as never, crypto.randomUUID())
+      useTools.getState().ingest(job)
+      setSaveError(null)
+      setJobId(job.id)
       onStarted?.(job)
-      onClose()
     } catch (cause) {
       const code = (cause as { code?: string }).code
       setError(
@@ -143,6 +179,25 @@ export function ExportDialog({ open, onClose, onStarted }: ExportDialogProps) {
       )
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function download() {
+    if (!run?.outputAssetId) return
+    setSaving(true)
+    setSaveError(null)
+    try {
+      const link = await getExportDownload(run.outputAssetId)
+      saveFile(link.downloadUrl, link.filename)
+    } catch (cause) {
+      const code = (cause as { code?: string }).code
+      setSaveError(
+        code === 'NOT_FOUND'
+          ? ((cause as Error).message ?? 'This export is no longer available.')
+          : 'The download could not be started. Try again.',
+      )
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -164,80 +219,268 @@ export function ExportDialog({ open, onClose, onStarted }: ExportDialogProps) {
       >
         <h2 className="text-sm font-semibold">Export</h2>
 
-        <Choice
-          label="Resolution"
-          options={RESOLUTIONS}
-          value={resolution}
-          onChange={(next) => setResolution(next as Resolution)}
-          testId="export-resolution"
-        />
-        <Choice
-          label="Shape"
-          options={ASPECTS}
-          value={aspect}
-          onChange={(next) => setAspect(next as Aspect)}
-          testId="export-aspect"
-        />
+        {run ? (
+          <ExportStatus
+            run={run}
+            saving={saving}
+            saveError={saveError}
+            onDownload={() => void download()}
+            onCancel={() => void useTools.getState().cancel(run.jobId)}
+            onReset={() => setJobId(null)}
+            onClose={onClose}
+          />
+        ) : (
+          <>
+            <Choice
+              label="Resolution"
+              options={RESOLUTIONS}
+              value={resolution}
+              onChange={(next) => setResolution(next as Resolution)}
+              testId="export-resolution"
+            />
+            <Choice
+              label="Shape"
+              options={ASPECTS}
+              value={aspect}
+              onChange={(next) => setAspect(next as Aspect)}
+              testId="export-aspect"
+            />
 
-        {blocked && (
-          <div
-            className="flex flex-col gap-1 text-xs"
-            style={{ color: 'var(--color-warning)' }}
-            data-testid="export-blocked"
-          >
-            <span>{blocked}</span>
-            {/* **No dead ends.** A greyed-out button with a sentence and
+            {blocked && (
+              <div
+                className="flex flex-col gap-1 text-xs"
+                style={{ color: 'var(--color-warning)' }}
+                data-testid="export-blocked"
+              >
+                <span>{blocked}</span>
+                {/* **No dead ends.** A greyed-out button with a sentence and
                 nowhere to press is where somebody decides the product is not
                 worth it. `paywallFor` reads the plan the *server* named, so
                 this link follows a repricing without being edited. */}
-            {wall && (
-              <Link
-                href={wall.href}
-                className="self-start underline"
-                style={{ color: 'var(--color-accent)' }}
-                data-testid="export-unblock"
-              >
-                {wall.action}
-              </Link>
+                {wall && (
+                  <Link
+                    href={wall.href}
+                    className="self-start underline"
+                    style={{ color: 'var(--color-accent)' }}
+                    data-testid="export-unblock"
+                  >
+                    {wall.action}
+                  </Link>
+                )}
+              </div>
             )}
-          </div>
-        )}
-        {error && (
-          <p className="text-xs" style={{ color: 'var(--color-danger)' }} data-testid="export-error">
-            {error}
-          </p>
-        )}
+            {error && (
+              <p
+                className="text-xs"
+                style={{ color: 'var(--color-danger)' }}
+                data-testid="export-error"
+              >
+                {error}
+              </p>
+            )}
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3 py-1.5 text-xs"
-            style={{ border: '1px solid var(--color-rule)', borderRadius: 'var(--radius-sm)' }}
-            data-testid="export-cancel"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={submit}
-            disabled={busy || !!blocked || !estimate}
-            className="ml-auto px-3 py-1.5 text-xs font-semibold"
-            style={{
-              background: blocked || !estimate ? 'var(--color-surface-3)' : 'var(--color-accent)',
-              color: blocked || !estimate ? 'var(--color-ink-3)' : 'var(--color-accent-ink)',
-              borderRadius: 'var(--radius-sm)',
-            }}
-            data-testid="export-start"
-          >
-            {/* The price on the button itself, which is the whole point of
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-3 py-1.5 text-xs"
+                style={{ border: '1px solid var(--color-rule)', borderRadius: 'var(--radius-sm)' }}
+                data-testid="export-cancel"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={submit}
+                disabled={busy || !!blocked || !estimate}
+                className="ml-auto px-3 py-1.5 text-xs font-semibold"
+                style={{
+                  background:
+                    blocked || !estimate ? 'var(--color-surface-3)' : 'var(--color-accent)',
+                  color: blocked || !estimate ? 'var(--color-ink-3)' : 'var(--color-accent-ink)',
+                  borderRadius: 'var(--radius-sm)',
+                }}
+                data-testid="export-start"
+              >
+                {/* The price on the button itself, which is the whole point of
                 pricing before the click. */}
-            {busy ? 'Starting…' : estimate ? `Export · ${estimate.credits} credits` : 'Pricing…'}
-          </button>
-        </div>
+                {busy
+                  ? 'Starting…'
+                  : estimate
+                    ? `Export · ${estimate.credits} credits`
+                    : 'Pricing…'}
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   )
+}
+
+function ExportStatus({
+  run,
+  saving,
+  saveError,
+  onDownload,
+  onCancel,
+  onReset,
+  onClose,
+}: {
+  run: ToolRun
+  saving: boolean
+  saveError: string | null
+  onDownload: () => void
+  onCancel: () => void
+  onReset: () => void
+  onClose: () => void
+}) {
+  if (isRunning(run)) {
+    return (
+      <div className="flex flex-col gap-3" data-testid="export-running">
+        <div className="flex items-baseline justify-between text-xs">
+          <span>{run.status === 'queued' ? 'Waiting for a free slot…' : 'Exporting…'}</span>
+          <span className="tnum" style={{ color: 'var(--color-ink-3)' }}>
+            {run.progress}%
+          </span>
+        </div>
+        {/* Real checkpoints from the renderer's own progress, not a timer. */}
+        <div
+          className="h-1 overflow-hidden rounded"
+          style={{ background: 'var(--color-rule)' }}
+          role="progressbar"
+          aria-valuenow={run.progress}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <div
+            className="h-full transition-[width] duration-300"
+            style={{ width: `${run.progress}%`, background: 'var(--color-accent-line)' }}
+          />
+        </div>
+        <p className="text-xs" style={{ color: 'var(--color-ink-3)' }}>
+          You can close this and keep editing; the file will be here when it is done.
+        </p>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-3 py-1.5 text-xs"
+            style={{ border: '1px solid var(--color-rule)', borderRadius: 'var(--radius-sm)' }}
+            data-testid="export-cancel-job"
+          >
+            Cancel export
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="ml-auto px-3 py-1.5 text-xs"
+            style={{ border: '1px solid var(--color-rule)', borderRadius: 'var(--radius-sm)' }}
+            data-testid="export-hide"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (run.status === 'succeeded') {
+    return (
+      <div className="flex flex-col gap-3" data-testid="export-done">
+        <p className="text-xs">
+          {run.outputAssetId
+            ? 'Your export is ready.'
+            : 'The export finished, but its file is not available. Export again.'}
+        </p>
+        {saveError && (
+          <p
+            className="text-xs"
+            style={{ color: 'var(--color-danger)' }}
+            data-testid="export-save-error"
+          >
+            {saveError}
+          </p>
+        )}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onReset}
+            className="px-3 py-1.5 text-xs"
+            style={{ border: '1px solid var(--color-rule)', borderRadius: 'var(--radius-sm)' }}
+            data-testid="export-again"
+          >
+            Export again
+          </button>
+          {run.outputAssetId && (
+            <button
+              type="button"
+              onClick={onDownload}
+              disabled={saving}
+              className="ml-auto px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
+              style={{
+                background: 'var(--color-accent)',
+                color: 'var(--color-accent-ink)',
+                borderRadius: 'var(--radius-sm)',
+              }}
+              data-testid="export-download"
+            >
+              {saving ? 'Preparing…' : 'Download'}
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  // failed or cancelled: said plainly, with the credits.
+  return (
+    <div className="flex flex-col gap-3" data-testid="export-failed">
+      <p role="alert" className="text-xs" style={{ color: 'var(--color-danger)' }}>
+        {describeFailure(run)}
+      </p>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onClose}
+          className="px-3 py-1.5 text-xs"
+          style={{ border: '1px solid var(--color-rule)', borderRadius: 'var(--radius-sm)' }}
+        >
+          Close
+        </button>
+        <button
+          type="button"
+          onClick={onReset}
+          className="ml-auto px-3 py-1.5 text-xs font-semibold"
+          style={{
+            background: 'var(--color-accent)',
+            color: 'var(--color-accent-ink)',
+            borderRadius: 'var(--radius-sm)',
+          }}
+          data-testid="export-retry"
+        >
+          {isRetryable(run) ? 'Try again' : 'Back'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Hand the browser a link that saves.
+ *
+ * A plain anchor, not `fetch`: the file is tens of megabytes and lives on
+ * another origin, and the signed URL already carries `attachment`, so the
+ * browser downloads it without leaving the page or reading it into memory.
+ */
+function saveFile(url: string, filename: string): void {
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.rel = 'noopener'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
 }
 
 function Choice({

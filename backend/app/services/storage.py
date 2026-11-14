@@ -156,6 +156,48 @@ def presign_get(key: str | None) -> str | None:
     )
 
 
+@dataclass(frozen=True)
+class PresignedDownload:
+    url: str
+    expires_at: datetime
+
+
+def attachment_filename(name: str | None, *, fallback: str = "zipzop-export.mp4") -> str:
+    """A name that is safe inside a `Content-Disposition` header.
+
+    The filename ends up in a response header S3 builds from the signed query
+    string, so anything a user could type there — a quote, a semicolon, a line
+    break — is a way to end the header early and start another. Reduced to the
+    characters a file name needs, with a dot-free stem rejected, rather than
+    escaped: a name that needed escaping is not one worth preserving.
+    """
+    cleaned = "".join(ch for ch in (name or "") if ch.isascii() and (ch.isalnum() or ch in "._-"))
+    cleaned = cleaned.strip(".")[:120]
+    return cleaned or fallback
+
+
+def presign_download(key: str, filename: str, content_type: str) -> PresignedDownload:
+    """A link that makes the browser *save* the object rather than play it.
+
+    `ResponseContentDisposition` is part of the signature, so the client cannot
+    change the name or drop `attachment` without invalidating the link. The
+    lifetime is the same hour as every other read link: long enough to click,
+    short enough that a link pasted into a chat stops working on its own.
+    """
+    ttl = settings.download_url_ttl_seconds
+    url = client().generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": settings.s3_bucket,
+            "Key": key,
+            "ResponseContentDisposition": f'attachment; filename="{attachment_filename(filename)}"',
+            "ResponseContentType": content_type,
+        },
+        ExpiresIn=ttl,
+    )
+    return PresignedDownload(url=str(url), expires_at=datetime.now(UTC) + timedelta(seconds=ttl))
+
+
 def start_multipart(key: str, content_type: str, size_bytes: int) -> MultipartUpload:
     """Split an upload over 100 MB into parts.
 

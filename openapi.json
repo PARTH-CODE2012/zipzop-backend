@@ -678,6 +678,42 @@
         "title": "DependencyStatus",
         "type": "object"
       },
+      "DownloadResponse": {
+        "description": "A link that saves a finished export \u2014 contract \u00a76.2.\n\nSigned, one hour, and minted per request: fetch it when the user clicks\n*Download*, never when the export finishes, or a result left open in a tab\novernight offers a dead link.",
+        "properties": {
+          "downloadUrl": {
+            "title": "Downloadurl",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "sizeBytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sizebytes"
+          }
+        },
+        "required": [
+          "downloadUrl",
+          "filename",
+          "expiresAt"
+        ],
+        "title": "DownloadResponse",
+        "type": "object"
+      },
       "EstimateResponse": {
         "description": "What `POST /jobs` would charge, without creating anything.\n\n`blockedBy` carries the error code the real call would return, so the client\ncan put \"Not enough credits\" on the button itself rather than after a failed\nclick (contract \u00a76.1).\n\n`blockedDetails` carries **the same `details` the failed call would have\nsent** \u2014 `requiredPlan`, `required`, `available`. Without it the client can\nsay *that* something is blocked and not *what to do about it*: naming the\nupgrade needs the plan, and a frontend that hardcoded one would have sent a\nfree user to Pro at $19.99 for a 1080p export that `beta` covers at $3.99.\nThe server reads it from the plans table, so it follows a repricing.",
         "properties": {
@@ -4063,6 +4099,49 @@
           }
         },
         "summary": "Tell us the upload finished",
+        "tags": [
+          "media"
+        ]
+      }
+    },
+    "/v1/media/{asset_id}/download": {
+      "get": {
+        "description": "Contract \u00a76.2's `downloadUrl`, minted when the user presses the button.\n\n**Exports only.** An upload is the user's own file and they already have\nit; a link for every asset would make this route a way to pull any object\nout of the bucket through one signature. The test is on the row \u2014 it was\nproduced by a job and lives under `exports/` \u2014 not on a client-supplied\nflag, and anything else is the same 404 a stranger's asset gets.\n\nThe object is checked before the link is signed: exports expire after\nthirty days by lifecycle rule, and a signed link to a deleted object is a\npage of XML rather than a sentence.",
+        "operationId": "download_export_v1_media__asset_id__download_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "title": "Asset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "A link that saves a finished export",
         "tags": [
           "media"
         ]

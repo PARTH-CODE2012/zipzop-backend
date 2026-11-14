@@ -40,6 +40,11 @@ log = get_logger(__name__)
 INLINE_RESULT_LIMIT_BYTES: Final = 256 * 1024
 
 
+#: What the user is told when a job fails for a reason that is ours. The credits
+#: have already gone back by the time they read it, and saying so is the point.
+INTERNAL_FAILURE_MESSAGE: Final = "Something went wrong on our side. Your credits were returned."
+
+
 class TransientFailureError(Exception):
     """Infrastructure. Worth trying again, so it must not reach the user."""
 
@@ -99,11 +104,16 @@ async def run_analysis(session: AsyncSession, job_id: uuid.UUID, *, worker_id: s
         await job_repo.requeue(session, job.id)
         await session.commit()
         raise
-    except Exception as exc:
+    except Exception:
         # An unexpected exception is a bug, and a bug must not silently charge
         # the user for work that produced nothing.
         log.exception("job_crashed", job_id=str(job.id))
-        return await _fail(session, job, code="INTERNAL", message=str(exc)[:500])
+        # The user gets a sentence, not the exception. `str(exc)` of an
+        # unexpected error is whatever the failing library wrote — a database
+        # host, a file path, a query — and it went to the browser verbatim until
+        # now. The full traceback is in the log line above, which is where a
+        # bug is read.
+        return await _fail(session, job, code="INTERNAL", message=INTERNAL_FAILURE_MESSAGE)
 
     if await job_repo.cancellation_requested(session, job.id):
         # Cancelled while we worked. The credits went back when it was
