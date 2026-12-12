@@ -20,6 +20,7 @@ import {
   moveClip,
   removeClips,
   setClipProperties,
+  setTextStyle,
   setTransition,
   splitAt,
   trimEnd,
@@ -30,6 +31,7 @@ import {
   trackOfKind,
   violatedInvariants,
   type MediaClip,
+  type TextClip,
   type TimelineDocument,
 } from './timeline-document'
 
@@ -52,9 +54,7 @@ function clip(over: Partial<MediaClip> = {}): MediaClip {
 function timeline(...clips: MediaClip[]): TimelineDocument {
   return {
     schemaVersion: 1,
-    tracks: [
-      { id: 'trk_video', kind: 'video', index: 0, muted: false, locked: false, clips },
-    ],
+    tracks: [{ id: 'trk_video', kind: 'video', index: 0, muted: false, locked: false, clips }],
   }
 }
 
@@ -639,5 +639,79 @@ describe('clearColorGrade', () => {
     expect(() =>
       edit(timeline(clip()), (draft) => clearColorGrade(draft, 'clp_missing')),
     ).not.toThrow()
+  })
+})
+
+// --------------------------------------------------------------------------
+// Text style
+// --------------------------------------------------------------------------
+
+function words(): TimelineDocument {
+  const text = (id: string, kind: 'caption' | 'title', startMs: number): TextClip => ({
+    id,
+    kind,
+    startMs,
+    durationMs: 500,
+    text: id,
+    styleId: 'default',
+    emphasis: 0,
+  })
+  return {
+    schemaVersion: 1,
+    tracks: [
+      {
+        id: 'trk_text',
+        kind: 'text',
+        index: 1,
+        muted: false,
+        locked: false,
+        clips: [text('w1', 'caption', 0), text('w2', 'caption', 500), text('t1', 'title', 2_000)],
+      },
+    ],
+  }
+}
+
+const textClips = (document: TimelineDocument) => trackOfKind(document, 'text')?.clips ?? []
+const word = (document: TimelineDocument, id: string) =>
+  textClips(document).find((c) => c.id === id)
+
+describe('setTextStyle', () => {
+  it('styles every caption when one is named, because a word alone is never the intent', () => {
+    const next = edit(words(), (d) => setTextStyle(d, 'w1', { color: '#FF0000', fontSize: 0.1 }))
+    expect(word(next, 'w1')?.style).toEqual({ color: '#ff0000', fontSize: 0.1 })
+    expect(word(next, 'w2')?.style).toEqual({ color: '#ff0000', fontSize: 0.1 })
+    // A title is a separate thing and is left alone.
+    expect(word(next, 't1')?.style ?? null).toBeNull()
+  })
+
+  it('styles a title alone', () => {
+    const next = edit(words(), (d) => setTextStyle(d, 't1', { color: '#00ff00' }))
+    expect(word(next, 't1')?.style).toEqual({ color: '#00ff00' })
+    expect(word(next, 'w1')?.style ?? null).toBeNull()
+  })
+
+  it('clamps the size into the range, and ignores a colour the server would refuse', () => {
+    let next = edit(words(), (d) => setTextStyle(d, 't1', { fontSize: 5 }))
+    expect(word(next, 't1')?.style?.fontSize).toBe(0.25)
+    next = edit(next, (d) => setTextStyle(d, 't1', { fontSize: 0 }))
+    expect(word(next, 't1')?.style?.fontSize).toBe(0.02)
+    // `red`, `#fff` and `#GGGGGG` would be a 422 on the next autosave.
+    for (const bad of ['red', '#fff', '#GGGGGG', '']) {
+      const after = edit(next, (d) => setTextStyle(d, 't1', { color: bad }))
+      expect(word(after, 't1')?.style?.color).toBeUndefined()
+    }
+  })
+
+  it('null removes an override, and an emptied style is removed rather than saved empty', () => {
+    let next = edit(words(), (d) => setTextStyle(d, 't1', { color: '#00ff00', fontSize: 0.1 }))
+    next = edit(next, (d) => setTextStyle(d, 't1', { color: null }))
+    expect(word(next, 't1')?.style).toEqual({ fontSize: 0.1 })
+    next = edit(next, (d) => setTextStyle(d, 't1', { fontSize: null }))
+    expect(word(next, 't1')?.style).toBeNull()
+  })
+
+  it('does nothing for a clip that is not there', () => {
+    const before = words()
+    expect(edit(before, (d) => setTextStyle(d, 'missing', { color: '#ff0000' }))).toEqual(before)
   })
 })

@@ -17,7 +17,10 @@
 # libssl3t64, openssl and openssl-provider-legacy; pcre2 CVE-2026-103111), so
 # the first `trivy (production image)` run on GitHub failed. The 6 October
 # image ships 3.5.7-1~deb13u3 and 10.46-1~deb13u3.
-FROM python:3.12-slim@sha256:05cda9777409a9c3ffddd94a4c476b79f0769a0b4857f0c7ed9226b6800b0d6f AS base
+#
+# Moved again 14 November 2026: the scheduled `Security` run had been red on
+# `main` since 12 November (four fixable HIGH/CRITICAL advisories in Debian 13.7).
+FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -31,11 +34,20 @@ ENV PYTHONUNBUFFERED=1 \
 # which covers Latin and no Indic script at all — so a Latin caption test passes
 # and Hindi ships broken. `fc-cache` so fontconfig can resolve the family name
 # the ASS script asks for.
+#
+# `zlib1g` is named although nothing here asks for it: ffmpeg depends on it, and
+# naming it makes apt install the *newest* build rather than the one baked into
+# the base image. On 14 November the freshest base digest still carried
+# 1.3.1-1+b1 with two HIGH advisories (CVE-2026-76844, CVE-2026-85091) whose fix,
+# 1.3.1-1+deb13u1, was already in Debian's security archive. The base image lags
+# the archive by days; this line closes the gap, and costs nothing when there is
+# none.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         curl \
         fontconfig \
         fonts-noto-core \
+        zlib1g \
     && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 
@@ -78,6 +90,26 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload
 
 # ----------------------------------------------------------------- prod ----
 FROM base AS prod
+
+# The speech models are baked into the image, at build time, at a pinned
+# revision. Production workers have no internet (egress is S3 only, so a model
+# cannot be fetched on the first captions job), and an unpinned download would
+# put whatever the model repository holds *that day* into a deployed image.
+# `base` serves English and French, `small` serves Hindi: `base` writes Hindi in
+# Urdu script (docs/25-phase1-completion.md).
+#
+# **Into folders, not the hub cache.** A pinned download leaves no `main`
+# reference behind, so with the network off the engine could not resolve the
+# model *by name* at all, which a run of the built image with no network found.
+# `WHISPER_MODELS_DIR` makes it open the folder instead, and `HF_HUB_OFFLINE`
+# turns any attempt to look something up into an immediate, readable error.
+# Before the source copy so a code change does not re-download 600 MB.
+RUN python -c "from faster_whisper.utils import download_model as d; \
+d('base', output_dir='/opt/models/base', revision='ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66'); \
+d('small', output_dir='/opt/models/small', revision='536b0662742c02347bc0e980a01041f333bce120')" \
+    && chmod -R a+rX /opt/models
+ENV WHISPER_MODELS_DIR=/opt/models \
+    HF_HUB_OFFLINE=1
 
 COPY . .
 # pip is removed once it has done its work. Nothing at runtime installs a

@@ -61,7 +61,10 @@ export class TextOverlay {
     // would leave the previous text on the canvas until some other clip came or
     // went. Position and size are in for the same reason.
     const key = visible
-      .map((c) => `${c.id}:${c.text}:${c.position.x},${c.position.y}:${c.fontSize}:${c.emphasis}`)
+      .map(
+        (c) =>
+          `${c.id}:${c.text}:${c.position.x},${c.position.y}:${c.fontSize}:${c.color ?? ''}:${c.emphasis}`,
+      )
       .join('|')
     if (key === this.lastKey) return false
     this.lastKey = key
@@ -88,7 +91,10 @@ export class TextOverlay {
       ctx.lineWidth = Math.max(2, size * 0.14)
       ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)'
       ctx.strokeText(clip.text, x, y)
-      ctx.fillStyle = clip.emphasis >= 0.7 ? '#ffe27a' : '#ffffff'
+      // An override wins over the emphasis tint: a user who picked a colour
+      // picked it for every word, the loud ones included, and the export
+      // draws it that way.
+      ctx.fillStyle = clip.color ?? (clip.emphasis >= 0.7 ? '#ffe27a' : '#ffffff')
       ctx.fillText(clip.text, x, y)
     }
 

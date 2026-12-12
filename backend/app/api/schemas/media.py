@@ -92,6 +92,20 @@ class AssetResponse(ApiModel):
     created_at: datetime
 
 
+class DownloadResponse(ApiModel):
+    """A link that saves a finished export — contract §6.2.
+
+    Signed, one hour, and minted per request: fetch it when the user clicks
+    *Download*, never when the export finishes, or a result left open in a tab
+    overnight offers a dead link.
+    """
+
+    download_url: str
+    filename: str
+    size_bytes: int | None = None
+    expires_at: datetime
+
+
 class PeaksResponse(ApiModel):
     version: int
     buckets_per_second: int

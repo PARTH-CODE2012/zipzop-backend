@@ -17,8 +17,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import ids
 from app.config import settings
-from app.models import AssetKind, AssetStatus, MediaAsset, Project
+from app.models import (
+    AssetKind,
+    AssetStatus,
+    Job,
+    JobFamily,
+    JobStatus,
+    JobTool,
+    MediaAsset,
+    Project,
+)
 from app.models.project import ProjectAsset
+from app.services import storage
 
 V1 = "/v1"
 pytestmark = pytest.mark.storage
@@ -718,3 +728,160 @@ async def test_media_endpoints_need_an_account(client: AsyncClient) -> None:
             json={"filename": "a.mp4", "sizeBytes": 1, "contentType": "video/mp4"},
         )
     ).status_code == 401
+
+
+# --------------------------------------------------------------------------
+# Downloading a finished export — contract §6.2's `downloadUrl`
+# --------------------------------------------------------------------------
+
+
+async def _finished_export(
+    db: AsyncSession, owner_id: uuid.UUID, *, payload: bytes | None = b"not really an mp4"
+) -> tuple[str, str]:
+    """An export as the render worker leaves it: a succeeded job, a row derived
+    from it, and — unless `payload` is `None` — the object itself in the bucket.
+    Returns the public asset id and the storage key."""
+    job = Job(
+        user_id=owner_id,
+        tool=JobTool.EXPORT,
+        family=JobFamily.RENDER,
+        status=JobStatus.SUCCEEDED,
+        input={},
+        credits_reserved=0,
+    )
+    db.add(job)
+    await db.flush()
+    key = storage.export_key(str(owner_id), str(job.id))
+    if payload is not None:
+        storage.put_bytes(key, payload, "video/mp4")
+    asset = MediaAsset(
+        user_id=owner_id,
+        kind=AssetKind.VIDEO,
+        status=AssetStatus.READY,
+        storage_key=key,
+        original_filename=f"export-{job.id}.mp4",
+        mime_type="video/mp4",
+        size_bytes=len(payload or b""),
+        width=1080,
+        height=1920,
+        derived_by_job_id=job.id,
+    )
+    db.add(asset)
+    await db.flush()
+    return ids.encode(ids.ASSET, asset.id), key
+
+
+async def test_an_export_can_be_downloaded_through_a_saving_link(
+    client: AsyncClient, db: AsyncSession
+) -> None:
+    """The product gap found on 6 October: an export existed, and nothing
+    handed the user the file. The link is used for real — what matters is that
+    the browser *saves* it, under a sane name, and that the bytes are ours."""
+    headers, owner_id = await _account(client)
+    public_id, key = await _finished_export(db, owner_id)
+    try:
+        response = await client.get(f"{V1}/media/{public_id}/download", headers=headers)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["sizeBytes"] == len(b"not really an mp4")
+        assert body["filename"].startswith("zipzop-1080x1920-")
+        assert body["filename"].endswith(".mp4")
+
+        async with httpx.AsyncClient(timeout=60) as raw:
+            fetched = await raw.get(body["downloadUrl"])
+        assert fetched.status_code == 200
+        assert fetched.content == b"not really an mp4"
+        # Saved, not played, and under the name the server chose.
+        disposition = fetched.headers["content-disposition"]
+        assert disposition.startswith("attachment;")
+        assert body["filename"] in disposition
+        assert fetched.headers["content-type"] == "video/mp4"
+    finally:
+        storage.delete(key)
+
+
+async def test_nobody_else_can_download_an_export(client: AsyncClient, db: AsyncSession) -> None:
+    owner_headers, owner_id = await _account(client)
+    stranger_headers, _ = await _account(client)
+    public_id, key = await _finished_export(db, owner_id)
+    try:
+        assert (
+            await client.get(f"{V1}/media/{public_id}/download", headers=stranger_headers)
+        ).status_code == 404
+        assert (
+            await client.get(f"{V1}/media/{public_id}/download", headers=owner_headers)
+        ).status_code == 200
+        assert (await client.get(f"{V1}/media/{public_id}/download")).status_code == 401
+    finally:
+        storage.delete(key)
+
+
+async def test_only_exports_get_a_download_link(client: AsyncClient, db: AsyncSession) -> None:
+    """An upload is the user's own file and they already have it. A link for
+    every asset would turn this route into a way to sign any object in the
+    bucket, so the row has to say a job made the file *and* that it sits under
+    `exports/` — either alone is not enough."""
+    headers, owner_id = await _account(client)
+
+    upload = MediaAsset(
+        user_id=owner_id,
+        kind=AssetKind.VIDEO,
+        status=AssetStatus.READY,
+        storage_key=f"originals/{owner_id}/x/clip.mp4",
+    )
+    # Produced by a job, but stored somewhere other than `exports/`.
+    job = Job(
+        user_id=owner_id,
+        tool=JobTool.EXPORT,
+        family=JobFamily.RENDER,
+        status=JobStatus.SUCCEEDED,
+        input={},
+        credits_reserved=0,
+    )
+    db.add_all([upload, job])
+    await db.flush()
+    elsewhere = MediaAsset(
+        user_id=owner_id,
+        kind=AssetKind.VIDEO,
+        status=AssetStatus.READY,
+        storage_key=f"originals/{owner_id}/y/clip.mp4",
+        derived_by_job_id=job.id,
+    )
+    db.add(elsewhere)
+    await db.flush()
+
+    for row in (upload, elsewhere):
+        response = await client.get(
+            f"{V1}/media/{ids.encode(ids.ASSET, row.id)}/download", headers=headers
+        )
+        assert response.status_code == 404, row.storage_key
+
+
+async def test_an_expired_export_says_so_instead_of_signing_a_dead_link(
+    client: AsyncClient, db: AsyncSession
+) -> None:
+    """Exports expire after thirty days by lifecycle rule; the row outlives the
+    object. A signed link to a missing object is a page of XML, not a sentence."""
+    headers, owner_id = await _account(client)
+    public_id, _ = await _finished_export(db, owner_id, payload=None)
+
+    response = await client.get(f"{V1}/media/{public_id}/download", headers=headers)
+
+    assert response.status_code == 404
+    assert "expired" in response.json()["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    ("hostile", "expected"),
+    [
+        ('a"; filename="evil.exe', "afilenameevil.exe"),
+        ("line\r\nSet-Cookie: x=1", "lineSet-Cookiex1"),
+        ("../../etc/passwd", "etcpasswd"),
+        ("vidéo été.mp4", "vidot.mp4"),
+        ("....", "zipzop-export.mp4"),
+        ("", "zipzop-export.mp4"),
+        (None, "zipzop-export.mp4"),
+    ],
+)
+def test_a_download_name_cannot_end_the_header_early(hostile: str | None, expected: str) -> None:
+    assert storage.attachment_filename(hostile) == expected

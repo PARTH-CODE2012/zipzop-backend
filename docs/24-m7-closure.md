@@ -357,6 +357,10 @@ M7's settings ([`23-m7-notes.md`](23-m7-notes.md) §7), with today's added:
   the `faster-whisper` model into the image
 * S3: private, CORS to the app's origin exposing `ETag`,
   `AbortIncompleteMultipartUpload` after a day
+  — **and a lifecycle rule expiring `exports/` after 30 days** (`originals/` never)
+* The image already carries the speech models (`WHISPER_MODELS_DIR`, `HF_HUB_OFFLINE=1`); a worker needs
+  8 GB of RAM, not less — see [`25-phase1-completion.md`](25-phase1-completion.md) §5.1 for the sizing
+* Postgres backups, tried once; a domain with TLS
 * Redis with authentication, in a private subnet
 * Workers with their own health check, not the image's
 * Log alarms on `ledger_drift`, `billing_event_names_no_user`,

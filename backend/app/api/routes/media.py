@@ -35,6 +35,7 @@ from app.api.schemas.media import (
     SUPPORTED_CONTENT_TYPES,
     AssetResponse,
     CompleteUploadRequest,
+    DownloadResponse,
     MultipartPart,
     MultipartPlan,
     PeaksResponse,
@@ -348,6 +349,56 @@ async def get_media(asset_id: str, user: CurrentUser, session: Session) -> Asset
     if asset is None:
         raise NotFoundError()
     return _serialise(asset)
+
+
+@router.get(
+    "/{asset_id}/download",
+    response_model=DownloadResponse,
+    summary="A link that saves a finished export",
+)
+async def download_export(asset_id: str, user: CurrentUser, session: Session) -> DownloadResponse:
+    """Contract §6.2's `downloadUrl`, minted when the user presses the button.
+
+    **Exports only.** An upload is the user's own file and they already have
+    it; a link for every asset would make this route a way to pull any object
+    out of the bucket through one signature. The test is on the row — it was
+    produced by a job and lives under `exports/` — not on a client-supplied
+    flag, and anything else is the same 404 a stranger's asset gets.
+
+    The object is checked before the link is signed: exports expire after
+    thirty days by lifecycle rule, and a signed link to a deleted object is a
+    page of XML rather than a sentence.
+    """
+    asset = await MediaAssetRepository(session, user.id).get_visible(
+        ids.decode(ids.ASSET, asset_id)
+    )
+    if (
+        asset is None
+        or asset.status is not AssetStatus.READY
+        or asset.derived_by_job_id is None
+        or not asset.storage_key.startswith("exports/")
+    ):
+        raise NotFoundError()
+
+    import anyio
+
+    present = await anyio.to_thread.run_sync(storage.head, asset.storage_key)
+    if present is None:
+        raise NotFoundError("This export has expired. Export the project again to get a new file.")
+
+    # Built from our own columns, never from `original_filename`: nothing a user
+    # typed reaches a response header.
+    stamp = asset.created_at.strftime("%Y%m%d")
+    size = f"{asset.width}x{asset.height}" if asset.width and asset.height else "export"
+    filename = f"zipzop-{size}-{stamp}.mp4"
+    signed = storage.presign_download(asset.storage_key, filename, asset.mime_type or "video/mp4")
+    log.info("export_download_link", asset_id=str(asset.id))
+    return DownloadResponse(
+        download_url=signed.url,
+        filename=filename,
+        size_bytes=present.size_bytes,
+        expires_at=signed.expires_at,
+    )
 
 
 @router.get(

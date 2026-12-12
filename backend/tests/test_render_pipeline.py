@@ -368,3 +368,32 @@ async def test_the_reserved_credits_are_recorded_against_the_job(
         )
     )
     assert reserved == 6
+
+
+async def test_an_unexpected_crash_tells_the_user_nothing_about_our_insides(
+    db: AsyncSession,
+    s3: Any,
+    s3_prefix: str,
+    sample_video: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`str(exc)` of a bug is whatever the failing library wrote — here a
+    connection string with a password in it. It used to go to the browser as the
+    job's error message. The user is told it was our side and that the credits
+    came back; the detail is in the log, which is where a bug is read."""
+    from app.services import render_pipeline
+    from app.services.analysis_pipeline import INTERNAL_FAILURE_MESSAGE
+
+    async def boom(*_: Any, **__: Any) -> str:
+        raise RuntimeError("could not connect to postgres://admin:PLACEHOLDER@10.0.3.5:5432/prod")
+
+    _, _, job, _ = await _fixture(db, s3, s3_prefix, sample_video)
+    monkeypatch.setattr(render_pipeline, "_work", boom)
+
+    status = await run_export(db, job.id, worker_id="test")
+
+    assert status == JobStatus.FAILED.value
+    await db.refresh(job)
+    assert job.error_code == "INTERNAL"
+    assert job.error_message == INTERNAL_FAILURE_MESSAGE
+    assert "PLACEHOLDER" not in (job.error_message or "")

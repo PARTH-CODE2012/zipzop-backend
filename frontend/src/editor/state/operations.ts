@@ -444,8 +444,7 @@ export interface ClipProperties {
   crop?: { x: number; y: number; width: number; height: number } | null
 }
 
-const clamp = (value: number, low: number, high: number) =>
-  Math.min(high, Math.max(low, value))
+const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value))
 
 /**
  * Clip properties — contract §4.2 ranges, enforced here so the interface
@@ -763,8 +762,7 @@ export function applySmartTrim(
     const durationMs = segment.endMs - segment.startMs
     // Each piece keeps reading from where it was: the source offset is the
     // elapsed *timeline* time it started at, times speed.
-    const sourceInMs =
-      clip.sourceInMs + Math.round((segment.startMs - clipStart) * clip.speed)
+    const sourceInMs = clip.sourceInMs + Math.round((segment.startMs - clipStart) * clip.speed)
     const id = pieceIndex === 0 ? clip.id : newClipId()
     ids.push(id)
     pieces.push({
@@ -840,6 +838,57 @@ export function clearColorGrade(document: Draftable, clipId: string): void {
   clip.effects = clip.effects.filter(
     (effect) => effect.type !== 'color_grade',
   ) as typeof clip.effects
+}
+
+/** The range a text size may take, as a fraction of the frame's height. The
+ * server accepts anything above 0 up to 1; a letter taller than a quarter of the
+ * picture is not a caption anybody meant, and one under 2% is not legible. */
+export const TEXT_SIZE_MIN = 0.02
+export const TEXT_SIZE_MAX = 0.25
+
+/** `#RRGGBB`, the one form the contract and the export's ASS script both take. */
+const HEX_COLOUR = /^#[0-9a-fA-F]{6}$/
+
+/**
+ * Size and colour of a title, or of **every caption** when a caption is named.
+ *
+ * A caption run is one clip per word, so changing one word's colour is never
+ * what anybody wants from a caption; the style is a property of the track's
+ * captions as a whole and is written to all of them. A title is a single clip
+ * and is styled alone. `null` removes an override and the catalogue's default
+ * comes back; a `style` left with no keys is removed rather than saved empty.
+ *
+ * Clamped, not rejected, like every operation here: a size outside the range is
+ * pulled in, a colour that is not `#RRGGBB` is ignored — it would be a 422 on
+ * the next save, two seconds and several edits from the cause.
+ */
+export function setTextStyle(
+  document: Draftable,
+  clipId: string,
+  patch: { fontSize?: number | null; color?: string | null },
+): void {
+  for (const track of document.tracks) {
+    if (track.kind !== 'text') continue
+    const clips = (track as Draft<TextTrack>).clips
+    const target = clips.find((each) => each.id === clipId)
+    if (!target) continue
+
+    const affected =
+      target.kind === 'caption' ? clips.filter((c) => c.kind === 'caption') : [target]
+    for (const clip of affected) {
+      const style = { ...(clip.style ?? {}) }
+      if (patch.fontSize !== undefined) {
+        if (patch.fontSize === null || !Number.isFinite(patch.fontSize)) delete style.fontSize
+        else style.fontSize = Math.min(TEXT_SIZE_MAX, Math.max(TEXT_SIZE_MIN, patch.fontSize))
+      }
+      if (patch.color !== undefined) {
+        if (patch.color === null) delete style.color
+        else if (HEX_COLOUR.test(patch.color)) style.color = patch.color.toLowerCase()
+      }
+      clip.style = Object.keys(style).length > 0 ? style : null
+    }
+    return
+  }
 }
 
 /** Edit a title's words. The whole reason captions are clips and not a burn-in. */

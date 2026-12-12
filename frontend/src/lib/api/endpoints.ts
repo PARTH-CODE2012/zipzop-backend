@@ -79,6 +79,18 @@ export function getMedia(assetId: string): Promise<AssetResponse> {
   return api.get<AssetResponse>(`/media/${assetId}`)
 }
 
+/** A finished export, as a link that makes the browser save it — contract §6.2. */
+export type ExportDownload = Schemas['DownloadResponse']
+
+/**
+ * Mint the download link **when the user presses the button**, never when the
+ * export finishes: it lives an hour, and a result left open in a tab overnight
+ * would offer a dead one.
+ */
+export function getExportDownload(assetId: string): Promise<ExportDownload> {
+  return api.get<ExportDownload>(`/media/${assetId}/download`)
+}
+
 export function getPeaks(assetId: string): Promise<PeaksResponse> {
   return api.get<PeaksResponse>(`/media/${assetId}/peaks`)
 }

@@ -6,6 +6,8 @@ Scope comes from [`docs/02-scope-v1.md`](docs/02-scope-v1.md), **plus [`docs/13-
 
 > **The Discord launch, added 25 August — nothing is cut.** *MVP* means phase 1 as listed here, so export and M7 are untouched. What is added lands almost entirely in **M6**: a fifth **`beta` plan at $3.99**, temporary; a **promo-code and commission** block that is new work with no schema behind it; and **templates**, which is small and belongs to the editor rather than the tools. Razorpay ships first, Stripe is deferred. Every scope question was decided the same day — [`docs/13-mvp-direction.md`](docs/13-mvp-direction.md).
 
+> **14 November — phase 1 is finished in code.** The closing pass is in [`docs/25-phase1-completion.md`](docs/25-phase1-completion.md): export download, Hindi on its own model, failure states, text style, and the dependency advisories that had turned the scheduled `Security` run red. What remains is **not code** — the project lead's decisions and the deployment — and §5 there lists it.
+
 ---
 
 ## How this is ordered
@@ -230,7 +232,7 @@ Three defects survived a green unit suite, a strict type-check and a clean lint.
 - [x] Keyboard: space, `S`, arrow nudge by one frame, plus undo/redo, duplicate, delete, save and escape. Nothing fires while focus is in a text field
 - [x] Clip properties: volume, speed, fades, rotate, flip, and reframe — in `editor/inspector/`. ⚠️ **Reframe is two presets (full frame / centre 9:16), not a drag-to-crop.** The operation takes any normalised rectangle; only the handle to draw one is missing
 - [x] Audio track: music clip, per-clip volume, fades. An audio-only asset routes to the music lane from the media bin — sending it to the video track would put a soundtrack on the picture track. ⚠️ **Web Audio gain automation is not wired**: the values are in the document and the renderer will honour them, the browser preview does not yet
-- [ ] Text track — **add, edit and position a title are done**; font, size and colour are not. The `style` override object is in the document and generated into the client types, so each is a control rather than a change of shape
+- [x] Text track — add, edit and position a title, and now **size and colour** (inspector → preview → export, `setTextStyle`; a caption's style applies to every caption). **Font family is deliberately not offered**: `TextStyle` has no font field and the renderer draws one bundled family (Noto Sans, which carries Devanagari) — more fonts is a licensing decision and a contract change, so it is phase 2 (`docs/25-phase1-completion.md` §1.1)
 - [x] Transitions: cut, fade to black, cross dissolve, per side, clamped to invariant 7 — and **re-clamped after any edit that changes a duration or a neighbour**, because the bound is a property of two clips and trimming one of them breaks it without touching the transition. A cut is stored as *no* transition rather than a zero-length one, so the renderer never has to ask what a zero-length dissolve means. ⚠️ **The preview draws every join as a cut**: the engine derives a crossfade from overlapping clips and the document forbids overlap, so rendering one needs a contract decision about which side gives up the frames — see [`docs/09-m3-notes.md`](docs/09-m3-notes.md) §5
 - [x] Timeline virtualised by time window ⚠️ — clips outside the window plus half a screen of overscan are not rendered at all, and the grid is a repeating background rather than one element per line. Tested at 500 clips
 
@@ -321,7 +323,7 @@ Three defects survived a green unit suite, a strict type-check and a clean lint.
 - [x] ⚠️ **Asset time → timeline time conversion**, unit-tested on a clip that is both trimmed *and* sped up — the only clip where the two clocks differ enough for a mistake to show
 - [x] Caption editing: correct a word, retime, move, split, duplicate and delete. ⚠️ Restyling is the missing caption styles, above. 🔴 **Moving and retiming a text clip did nothing at all until 22 August** — every one of those operations went through a lookup that searched video and audio only, so the gesture ran and the document was never touched. Nine tests now cover the text path that had none
 - [x] Low-confidence words flagged visually. **Session state, not document state**: the contract's `TextClip` has no confidence field, because confidence describes how a word was produced rather than what it is
-- [ ] Failure states mapped from `errorCode`, with retry, saying the credits came back
+- [x] Failure states mapped from `errorCode`, with retry, saying the credits came back ✅ **14 November**: `editor/tools/failures.ts` — one sentence per failure, the credits that came back, *Try again* where a retry can help; shown in the tool rows and the export dialog. `INTERNAL` is never shown verbatim, and the server no longer sends the exception's text either (M7-32).
 
 ---
 
@@ -409,23 +411,23 @@ The project lead sent three points from CapCut/InShot/VN reviews. Where they lan
 - [x] 🔴 **The bug it found: every partial-strength export applied the grade at `1 - strength`.** In FFmpeg's `blend` the *first* input is the top layer and is the one `all_opacity` applies to; the graph passed the ungraded copy first, so the opacity landed on the original. On a desaturating look at 0.6 the blue channel was **41 levels out**. Nothing else could have caught it: full strength skips the blend, so every graph test and every render test passed. Fixed and pinned by a test on the filter string
 - [x] **Swatches rather than whole frames, deliberately.** The preview composites a 480p proxy and the export uses the original, and H.264 is lossy on both sides, so a photograph comparison measures mostly compression — noise that either swamps a real drift or forces a tolerance that catches nothing. The one thing the two implement *separately* is the LUT, its interpolation and the mix, so that is what is measured, on flat colours where one level is visible
 - [x] **Transitions decided: neither side draws them in M5.** The readiness note framed this as a choice between teaching the preview transitions and letting the export render them with the editor saying so. There is a third, and it is the one that makes the milestone's promise *true* rather than qualified: **the renderer does not draw them either**, so preview and export agree exactly. The document keeps carrying `transitionIn`/`transitionOut` — it is valid, validated and round-trips — and every join is a cut on both sides. Teaching the WebGL engine crossfades means overlapping clips in time, which invariant 1 forbids, so it is a document change and not an engine change
-- [ ] 🟠 **The editor must say so.** A clip carrying a transition currently looks like it will get one. Small, and it is the half of the decision that is not done — a label on the clip, or the inspector saying "not shown in this version"
+- [x] 🟠 **The editor must say so.** A clip carrying a transition currently looks like it will get one. Small, and it is the half of the decision that is not done — a label on the clip, or the inspector saying "not shown in this version" ✅ **14 November**: the inspector says transitions are saved but played as a cut in both the preview and the export.
 - [x] ⚠️ **Infrastructure first.** Nothing in M5 can be verified without Docker or a native Postgres + Redis + MinIO: export is ffmpeg, object storage and a worker, and there is no fixture-server version of it. **Done 27 August** — Docker Desktop 29.7, ffmpeg 9.0.1, Postgres + Redis + MinIO up. `make migrate` and `make test-backend` green (231 passed, 2 skipped); `make e2e` is **still not run**, see [`docs/17-first-real-test-run.md`](docs/17-first-real-test-run.md) §5
 
-- [ ] `POST /jobs {tool: export}` — reject stale `timelineVersion` with `409`
+- [x] `POST /jobs {tool: export}` — reject stale `timelineVersion` with `409` ✅ Built with the rest of M5 (`services/jobs.py`) and tested in `test_export_jobs.py`; the box was never ticked.
 - [x] **Render worker, and `_enqueue` routed by family** — `app/workers/tasks/render.py` on the `render` queue, which M4 already separated from `analysis` precisely so a render holding a worker for minutes could not block a caption that takes seconds. `_enqueue` sent *everything* to `run_analysis` until this landed, so an export was charged for and then failed
 - [x] **`render_pipeline.py`** — claim, fetch the **originals** (never the proxies: the proxy is 480p so the browser can scrub, and exporting from it would cap every render at the preview's resolution), render, upload to `storage.export_key`, create the output `media_assets` row with `derived_by_job_id`, settle. Refunds on failure, §5.4. Fewer retries than analysis on purpose: a retry costs a full transcode, so anything that is not a storage blip fails permanently on the first attempt
 - [x] **Progress from FFmpeg's `-progress`**, not a clock — `out_time_ms` against the timeline's own duration. ⚠️ It is **microseconds despite the name**, a long-standing quirk; reading it as milliseconds makes a 60-second render report 0.1%. Capped at 90 until the upload finishes, because a bar sitting at 100 while something is still happening is the same lie as one driven by a timer
 - [x] **Watermark from the plan, never from the input** — contract §6.2 is explicit the client cannot ask for it to be left off, and an input field it could set would be exactly that
 - [x] **`GET /catalog/luts`** — promised by §4.4 since M2 and never implemented. The client hardcoded the five names and a test compared two copies of the same list by hand; the server is the single source now. Public, because the pricing page has to show what the product does before anyone signs up
 - [x] **The export dialog** — a header action rather than a rail mode (the rail is one mode at a time and each acts on a selection; an export acts on the project). Price on the button from `/jobs/estimate`, which is the same function that charges; `blockedBy` shown as a sentence naming the plan rather than a greyed-out button with no explanation; the timeline version read at submit rather than at open, so an autosave mid-thought does not become a 409
-- [ ] One FFmpeg filter graph: trims, concat, transform, crop, LUT at strength, text with per-word timings, transitions, audio mix with fades
-- [ ] Plan gating: resolution ceiling, `PLAN_LIMIT_EXCEEDED` rather than silent downgrade
-- [ ] Watermark applied server-side when the plan requires it
-- [ ] Progress parsed from FFmpeg `-progress`
-- [ ] Upload to `exports/`, create asset, 30-day expiry
-- [ ] ⚠️ **Frame comparison test: browser output vs FFmpeg output on the same grade.** If these drift, users edit one picture and download another
-- [ ] Frontend: export dialog, presets gated by plan, progress, download
+- [x] One FFmpeg filter graph: trims, concat, transform, crop, LUT at strength, text with per-word timings, transitions, audio mix with fades ✅ `render_graph.py`, `test_render_graph.py`; never ticked.
+- [x] Plan gating: resolution ceiling, `PLAN_LIMIT_EXCEEDED` rather than silent downgrade ✅ `test_export_jobs.py`; never ticked.
+- [x] Watermark applied server-side when the plan requires it ✅ `test_render_pipeline.py` (free terms watermarked, paid not); never ticked.
+- [x] Progress parsed from FFmpeg `-progress` ✅ `render_pipeline._progress`; never ticked.
+- [x] Upload to `exports/`, create asset, 30-day expiry ✅ The asset and key are tested. **The 30 days is the bucket's lifecycle rule on `exports/`** — a deployment step (`docs/25-phase1-completion.md` §5, item 6); the download route copes with an expired export.
+- [x] ⚠️ **Frame comparison test: browser output vs FFmpeg output on the same grade.** If these drift, users edit one picture and download another ✅ `make parity` — see the entry above that records it and the bug it found.
+- [x] Frontend: export dialog, presets gated by plan, progress, download ✅ **14 November**: the dialog stays open after *Export*, shows real progress, and ends on **Download** (`GET /v1/media/{id}/download`, exports only). It had no download until now — found on 6 October.
 
 ---
 
@@ -583,7 +585,7 @@ The project lead sent three points from CapCut/InShot/VN reviews. Where they lan
 - [x] Every critical and high fixed — none open
 - [x] Every fix carries a test that fails without it — each confirmed by reverting the fix
 - [x] Retest from the register; the finding closes on evidence
-- [x] Any accepted risk written down, time-boxed and signed — **one, accepted by the lead on 6 October**: `braces` (GHSA-vfj7-8cjw-p6xm), a DoS in a lint-tool dependency with no fixed version anywhere, ignored by id until 5 November (`docs/24-m7-closure.md` §6, §10.1)
+- [x] Any accepted risk written down, time-boxed and signed — **one, accepted by the lead on 6 October**: `braces` (GHSA-vfj7-8cjw-p6xm), a DoS in a lint-tool dependency with no fixed version anywhere, ignored by id until 5 November — **GitHub withdrew the advisory, and the exception was deleted on 14 November** (`docs/25-phase1-completion.md` §5, item 12) (`docs/24-m7-closure.md` §6, §10.1)
 - [x] Build notes: [`docs/23-m7-notes.md`](docs/23-m7-notes.md) and [`docs/24-m7-closure.md`](docs/24-m7-closure.md), with the one-page summary for the project lead (§1)
 - [x] `security.txt` published: [`frontend/public/.well-known/security.txt`](frontend/public/.well-known/security.txt), with the lead's own address as a **temporary** contact (their choice) until Phase 2 brings a domain and a dedicated `security@`. It expires 6 April 2027
 - [x] **Patch policy set by the lead** — Critical and High within **24–48 hours**, everything else within **a week** (`docs/23-m7-notes.md` §5)

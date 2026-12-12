@@ -108,6 +108,8 @@ export interface EditorState {
   addMusicClip: (input: { assetId: string; durationMs: number }) => string
   addTitle: (text: string) => string
   setText: (clipId: string, text: string) => void
+  /** Size and colour: one title, or every caption when a caption is named. */
+  setTextStyle: (clipId: string, patch: { fontSize?: number | null; color?: string | null }) => void
   setTrackMuted: (trackId: string, muted: boolean) => void
   splitAtPlayhead: () => string | null
   moveClip: (clipId: string, startMs: number) => void
@@ -291,6 +293,10 @@ export const useEditor = create<EditorState>((set, get) => ({
     get().commit('Edit text', (draft) => ops.setText(draft, clipId, text))
   },
 
+  setTextStyle: (clipId, patch) => {
+    get().commit('Style text', (draft) => ops.setTextStyle(draft, clipId, patch))
+  },
+
   setTrackMuted: (trackId, muted) => {
     get().commit(muted ? 'Mute track' : 'Unmute track', (draft) =>
       ops.setTrackMuted(draft, trackId, muted),
@@ -382,9 +388,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
 
   setTransition: (clipId, side, transition) => {
-    get().commit('Change transition', (draft) =>
-      ops.setTransition(draft, clipId, side, transition),
-    )
+    get().commit('Change transition', (draft) => ops.setTransition(draft, clipId, side, transition))
   },
 
   // ------------------------------------------------------------ selection
@@ -606,7 +610,9 @@ const laneCache = new WeakMap<TimelineDocument, readonly Track[]>()
 export function selectLanes(state: EditorState): readonly Track[] {
   if (state.timeline.tracks.length === 0) return NO_TRACKS
   return derived(laneCache, state.timeline, () =>
-    [...state.timeline.tracks].sort((a, b) => (LANE_ORDER[a.kind] ?? 9) - (LANE_ORDER[b.kind] ?? 9)),
+    [...state.timeline.tracks].sort(
+      (a, b) => (LANE_ORDER[a.kind] ?? 9) - (LANE_ORDER[b.kind] ?? 9),
+    ),
   )
 }
 

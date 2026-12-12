@@ -125,3 +125,128 @@ def test_silence_over_a_word_reads_as_no_emphasis() -> None:
 def test_a_word_past_the_end_of_the_envelope_does_not_crash() -> None:
     """Whisper's last word can end a few milliseconds past the decoded audio."""
     assert _window_mean([0.5, 0.5], 0, 10_000) == 0.5
+
+
+# --------------------------------------------------------------------------
+# Which model hears which language — no engine needed, the choice is ours
+# --------------------------------------------------------------------------
+
+
+class _FakeModel:
+    """Stands in for a `WhisperModel`: records how it was called, answers with
+    a fixed language and one word."""
+
+    def __init__(self, name: str, heard: str, text: str) -> None:
+        self.name = name
+        self.heard = heard
+        self.text = text
+        self.calls: list[str | None] = []
+
+    def transcribe(self, _path: str, *, language: str | None, **_: object) -> tuple[object, object]:
+        from types import SimpleNamespace
+
+        self.calls.append(language)
+        word = SimpleNamespace(word=self.text, start=0.0, end=0.5, probability=0.9)
+        segment = SimpleNamespace(words=[word], end=0.5)
+        info = SimpleNamespace(language=self.heard, duration=1.0)
+        return iter([segment]), info
+
+
+@pytest.fixture
+def models(monkeypatch: pytest.MonkeyPatch) -> dict[str, _FakeModel]:
+    """A default model that mishears Hindi as Urdu — which is what `base` does —
+    and a Hindi model that gets it right."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "whisper_model", "base")
+    monkeypatch.setattr(settings, "whisper_model_hindi", "small")
+    fakes = {
+        "base": _FakeModel("base", heard="ur", text="اب"),
+        "small": _FakeModel("small", heard="hi", text="अब"),
+    }
+    monkeypatch.setattr(transcription, "_models", dict(fakes))
+    return fakes
+
+
+def _run(language: str) -> Transcript:
+    return transcription._transcribe_with_whisper(
+        pathlib.Path("x.wav"), language=language, duration_ms=1000, on_progress=None
+    )
+
+
+def test_hindi_is_transcribed_by_the_larger_model_from_the_start(
+    models: dict[str, _FakeModel],
+) -> None:
+    """`base` writes Hindi speech in Urdu script. Asked for Hindi, it must not
+    even be tried: the words would be right and the alphabet wrong."""
+    result = _run("hi")
+
+    assert models["base"].calls == []
+    assert models["small"].calls == ["hi"]
+    assert result.language == "hi"
+    assert result.words[0].text == "अब"
+
+
+def test_detected_hindi_restarts_on_the_larger_model(models: dict[str, _FakeModel]) -> None:
+    """Detect mode cannot know in advance. The default model listens first —
+    detection is the cheap part — and hands over when it hears Hindi, even
+    when it calls it Urdu."""
+    result = _run("auto")
+
+    assert models["base"].calls == [None]
+    assert models["small"].calls == ["hi"]
+    assert result.language == "hi"
+    assert result.words[0].text == "अब"
+
+
+def test_english_and_french_never_pay_for_the_larger_model(
+    models: dict[str, _FakeModel],
+) -> None:
+    models["base"].heard = "en"
+    models["base"].text = "hello"
+
+    for language in ("en", "auto"):
+        assert _run(language).language == "en"
+
+    assert models["small"].calls == []
+
+    models["base"].heard = "fr"
+    assert _run("fr").language == "fr"
+    assert models["small"].calls == []
+
+
+def test_one_model_for_everything_is_still_a_valid_configuration(
+    models: dict[str, _FakeModel], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`WHISPER_MODEL_HINDI` equal to `WHISPER_MODEL` means no restart and no
+    second model — the way to run a small deployment on `small` alone."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "whisper_model", "small")
+    monkeypatch.setattr(settings, "whisper_model_hindi", "small")
+    models["small"].heard = "hi"
+
+    assert _run("auto").language == "hi"
+    assert models["small"].calls == [None]
+
+
+def test_a_baked_model_is_opened_by_folder_and_anything_else_by_name(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Production has no internet, and a pinned download leaves nothing the
+    engine can resolve by *name* offline — so the image's models are opened by
+    folder. Without the setting, or without that model in the folder, it falls
+    back to the name, which is what a laptop wants."""
+    from app.config import settings
+
+    (tmp_path / "small").mkdir()
+    (tmp_path / "small" / "model.bin").write_bytes(b"\0")
+    (tmp_path / "base").mkdir()  # a folder with no weights in it is not a model
+
+    monkeypatch.setattr(settings, "whisper_models_dir", str(tmp_path))
+    assert transcription._model_location("small") == str(tmp_path / "small")
+    assert transcription._model_location("base") == "base"
+    assert transcription._model_location("medium") == "medium"
+
+    monkeypatch.setattr(settings, "whisper_models_dir", "")
+    assert transcription._model_location("small") == "small"

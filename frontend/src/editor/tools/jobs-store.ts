@@ -42,12 +42,18 @@ export interface ColorAnalysisResult {
 
 export interface ToolRun {
   jobId: string
-  tool: ToolName
+  /** `export` is not an AI tool and has no clip, but it is a job like the rest and
+   * is followed the same way. */
+  tool: ToolName | 'export'
   /** The clip the result applies to — echoed back by the server, not tracked here. */
   clipId: string
   status: JobResponse['status']
   progress: number
   error: { code: string; message: string } | null
+  /** What was held against the balance — what a failure says came back. */
+  creditsReserved: number
+  /** The file an export produced; what its download link is made from. */
+  outputAssetId: string | null
   /** Set once the result has been read and written into the document. */
   applied: boolean
 }
@@ -160,11 +166,13 @@ export const useTools = create<ToolsState>((set, get) => ({
 
     const run: ToolRun = {
       jobId: job.id,
-      tool: job.tool as ToolName,
+      tool: job.tool as ToolRun['tool'],
       clipId: job.clipId ?? existing?.clipId ?? '',
       status: job.status,
       progress: job.progress,
       error: job.error ?? null,
+      creditsReserved: job.creditsReserved,
+      outputAssetId: job.outputAssetId ?? null,
       applied: false,
     }
     set((state) => ({ runs: { ...state.runs, [job.id]: run } }))
@@ -216,9 +224,7 @@ async function applyResult(job: JobResponse, run: ToolRun): Promise<void> {
     // The ids the operation just created, matched to the words it was given.
     // Both lists are in the same order, which is the operation's own contract.
     const created = captionIds(useEditor.getState().timeline).filter((id) => !before.has(id))
-    const flagged = new Set(
-      created.filter((_id, index) => placed[index]?.uncertain === true),
-    )
+    const flagged = new Set(created.filter((_id, index) => placed[index]?.uncertain === true))
     useTools.setState({ uncertain: flagged })
     return
   }

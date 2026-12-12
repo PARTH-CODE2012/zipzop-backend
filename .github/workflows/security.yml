@@ -86,16 +86,13 @@ jobs:
       # job: M7 left this at zero, and the overrides in package.json say why
       # each transitive pin is there.
       #
-      # **One advisory is ignored, and only one:** GHSA-vfj7-8cjw-p6xm, a
-      # stack-exhaustion DoS in `braces` <= 3.0.3 — the latest version; no fix
-      # exists. It reaches us only through @next/eslint-plugin-next ->
-      # fast-glob 3.3.1 -> micromatch, which expands glob patterns *we* write
-      # in the lint config, never input from a user, and none of it ships.
-      # Recorded 5 October 2026 (docs/24-m7-closure.md §6) for the project
-      # lead to sign; revisit when `braces` publishes a fix, or by 5 November
-      # 2026 at the latest — the `auditConfig.ignoreGhsas` entry in
-      # package.json is the line to delete. The brace-expansion advisories
-      # that landed the same fortnight are fixed by overrides, not ignored.
+      # **Nothing is ignored.** Until 14 November 2026 one advisory was:
+      # GHSA-vfj7-8cjw-p6xm, a stack-exhaustion DoS in `braces` <= 3.0.3 that
+      # had no fix, accepted by the project lead on 6 October and time-boxed to
+      # 5 November. GitHub has since **withdrawn** it, so the exception was
+      # deleted rather than renewed (docs/25-phase1-completion.md §5). The
+      # transitive pins that fix other advisories are overrides in package.json,
+      # each one saying why; none is an exception.
       - name: pnpm audit
         working-directory: frontend
         run: pnpm audit

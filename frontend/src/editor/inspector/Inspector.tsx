@@ -24,7 +24,9 @@
 
 import { NumberField } from '@/editor/controls/NumberField'
 import { IconCrop, IconTransition } from '@/editor/icons'
+import { DEFAULT_TEXT_SIZE } from '@/editor/playback/timeline-adapter'
 import { useRail } from '@/editor/rail/rail-store'
+import { TEXT_SIZE_MAX, TEXT_SIZE_MIN } from '@/editor/state/operations'
 import { selectSelectedAnyClip, useEditor } from '@/editor/state/store'
 import { useTools } from '@/editor/tools/jobs-store'
 import type { AnyClip, MediaClip, TextClip } from '@/editor/state/timeline-document'
@@ -46,9 +48,7 @@ export function Inspector() {
   }
 
   return (
-    <Shell>
-      {isText(clip) ? <TextProperties clip={clip} /> : <MediaProperties clip={clip} />}
-    </Shell>
+    <Shell>{isText(clip) ? <TextProperties clip={clip} /> : <MediaProperties clip={clip} />}</Shell>
   )
 }
 
@@ -104,13 +104,17 @@ function MediaProperties({ clip }: { clip: MediaClip }) {
       <Row label="Flip" icon={<IconCrop size={13} />}>
         <Chip
           active={transform?.flipH ?? false}
-          onClick={() => store().setClipProperties(clip.id, { flipH: !(transform?.flipH ?? false) })}
+          onClick={() =>
+            store().setClipProperties(clip.id, { flipH: !(transform?.flipH ?? false) })
+          }
         >
           Horizontal
         </Chip>
         <Chip
           active={transform?.flipV ?? false}
-          onClick={() => store().setClipProperties(clip.id, { flipV: !(transform?.flipV ?? false) })}
+          onClick={() =>
+            store().setClipProperties(clip.id, { flipV: !(transform?.flipV ?? false) })
+          }
         >
           Vertical
         </Chip>
@@ -139,6 +143,18 @@ function MediaProperties({ clip }: { clip: MediaClip }) {
 
       <TransitionRow clip={clip} side="in" />
       <TransitionRow clip={clip} side="out" />
+      {/* **Said out loud, because the controls above imply otherwise.** A
+          transition is saved with the project, and neither the preview nor the
+          export draws it yet: every join is a cut on both sides, so what you see
+          is what you get. The half of the 26 August decision that was left open
+          (docs/14-m4-5-notes.md) — a label that is true beats a control that
+          quietly does nothing. */}
+      {(clip.transitionIn || clip.transitionOut) && (
+        <p style={{ color: 'var(--color-warning, #fbbf24)' }} data-testid="transition-note">
+          Transitions are saved but not shown in this version: the preview and the export both play
+          this join as a cut.
+        </p>
+      )}
     </>
   )
 }
@@ -156,7 +172,10 @@ function TransitionRow({ clip, side }: { clip: MediaClip; side: 'in' | 'out' }) 
   const store = useEditor.getState
 
   return (
-    <Row label={side === 'in' ? 'Transition in' : 'Transition out'} icon={<IconTransition size={13} />}>
+    <Row
+      label={side === 'in' ? 'Transition in' : 'Transition out'}
+      icon={<IconTransition size={13} />}
+    >
       {(['cut', 'fade', 'dissolve'] as const).map((option) => (
         <Chip
           key={option}
@@ -236,13 +255,50 @@ function TextProperties({ clip }: { clip: TextClip }) {
         />
       )}
 
+      <NumberField
+        label="Size"
+        hint={
+          clip.kind === 'caption'
+            ? 'How tall the letters are, as a share of the picture. Applies to every caption.'
+            : 'How tall the letters are, as a share of the picture.'
+        }
+        value={clip.style?.fontSize ?? DEFAULT_TEXT_SIZE}
+        min={TEXT_SIZE_MIN}
+        max={TEXT_SIZE_MAX}
+        step={0.002}
+        scale={100}
+        suffix="%"
+        format={(v) => `${(v * 100).toFixed(1)} %`}
+        onChange={(fontSize) => store().setTextStyle(clip.id, { fontSize })}
+        data-testid="field-text-size"
+      />
+      <Row label="Colour">
+        <input
+          type="color"
+          value={clip.style?.color ?? '#ffffff'}
+          onChange={(event) => store().setTextStyle(clip.id, { color: event.target.value })}
+          aria-label={clip.kind === 'caption' ? 'Caption colour (every caption)' : 'Text colour'}
+          className="h-6 w-10 cursor-pointer"
+          style={{ background: 'transparent', border: '1px solid var(--color-rule)' }}
+          data-testid="text-colour"
+        />
+        {clip.style?.color && (
+          <Chip active={false} onClick={() => store().setTextStyle(clip.id, { color: null })}>
+            Reset
+          </Chip>
+        )}
+        {clip.kind === 'caption' && (
+          <span className="ml-auto" style={{ color: 'var(--color-ink-faint)' }}>
+            every caption
+          </span>
+        )}
+      </Row>
+
       <p style={{ color: 'var(--color-ink-3)' }}>
         Position {clip.position?.x.toFixed(2) ?? '0.50'} / {clip.position?.y.toFixed(2) ?? '0.82'} —
         normalised to the canvas, so the preview and the export agree.
       </p>
-      {clip.sourceJobId && (
-        <p style={{ color: 'var(--color-ink-faint)' }}>From Captions</p>
-      )}
+      {clip.sourceJobId && <p style={{ color: 'var(--color-ink-faint)' }}>From Captions</p>}
     </>
   )
 }
@@ -273,7 +329,10 @@ function Row({
 }) {
   return (
     <div className="flex items-center gap-2">
-      <span className="flex w-24 shrink-0 items-center gap-1.5" style={{ color: 'var(--color-ink-3)' }}>
+      <span
+        className="flex w-24 shrink-0 items-center gap-1.5"
+        style={{ color: 'var(--color-ink-3)' }}
+      >
         {icon && (
           <span aria-hidden="true" style={{ color: 'var(--color-ink-faint)' }}>
             {icon}
@@ -315,4 +374,3 @@ function Chip({
     </button>
   )
 }
-
