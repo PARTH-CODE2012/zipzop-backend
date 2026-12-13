@@ -20,7 +20,10 @@
 #
 # Moved again 14 November 2026: the scheduled `Security` run had been red on
 # `main` since 12 November (four fixable HIGH/CRITICAL advisories in Debian 13.7).
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS base
+#
+# Moved again 13 December 2026 (nine fixable HIGH): the 24 November image,
+# Debian 13.8. It still lags the security archive — see the apt-get line below.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -42,12 +45,21 @@ ENV PYTHONUNBUFFERED=1 \
 # 1.3.1-1+deb13u1, was already in Debian's security archive. The base image lags
 # the archive by days; this line closes the gap, and costs nothing when there is
 # none.
+#
+# The C library, OpenSSL and zstd are named for the same reason (13 December):
+# even the 24 November image had not caught up with their Debian security fixes.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         curl \
         fontconfig \
         fonts-noto-core \
         zlib1g \
+        libc6 \
+        libc-bin \
+        libssl3t64 \
+        openssl \
+        openssl-provider-legacy \
+        libzstd1 \
     && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 
